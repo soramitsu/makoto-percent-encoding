@@ -1,0 +1,92 @@
+use percent_encoding::AsciiSet;
+use percent_encoding::add;
+use percent_encoding::remove;
+
+fn emit(bytes: &[u8], size: usize)
+    requires size <= bytes.len()
+    uses io
+{
+    let mut i: usize = 0;
+    while i < size
+        invariant i <= size
+        decreases size - i
+    {
+        print_uint(bytes[i] as u64);
+        print_str(" ");
+        i += 1;
+    }
+    println();
+}
+
+fn encode_case(input: &[u8], set: AsciiSet)
+    uses io
+{
+    let mut out = [0u8; 768];
+    let length = percent_encoding::encode(&input, set, &mut out);
+    match length {
+        Some(n) => emit(&out, n),
+        None => {
+            assert false;
+        }
+    }
+}
+
+fn decode_case(input: &[u8])
+    uses io
+{
+    let mut out = [0u8; 1024];
+    let length = percent_encoding::decode(&input, &mut out);
+    match length {
+        Some(n) => emit(&out, n),
+        None => {
+            assert false;
+        }
+    }
+}
+
+fn digit_positions(high: bool)
+    uses io
+{
+    let mut input = [0u8; 1024];
+    let mut i: usize = 0;
+    while i < 256
+        invariant i <= 256
+        decreases 256 - i
+    {
+        input[4 * i] = 37;
+        input[4 * i + 1] = if high { i as u8 } else { 48 };
+        input[4 * i + 2] = if high { 48 } else { i as u8 };
+        input[4 * i + 3] = 33;
+        i += 1;
+    }
+    decode_case(&input);
+}
+
+fn main()
+    uses io
+{
+    let mut bytes = [0u8; 256];
+    let mut i: usize = 0;
+    while i < bytes.len()
+        invariant i <= bytes.len()
+        decreases bytes.len() - i
+    {
+        bytes[i] = i as u8;
+        i += 1;
+    }
+    let empty = percent_encoding::empty();
+    let controls = percent_encoding::controls();
+    let strict = percent_encoding::non_alphanumeric();
+    let custom = percent_encoding::union(remove(add(add(controls, 37), 47), 0), add(empty, 43));
+    let component = remove(remove(remove(remove(strict, 45), 46), 95), 126);
+    encode_case(&bytes, empty);
+    encode_case(&bytes, controls);
+    encode_case(&bytes, strict);
+    encode_case(&bytes, custom);
+    encode_case(&bytes, percent_encoding::complement(custom));
+    encode_case(&bytes, component);
+    let mixed = b"+%2b%%41%Q1%4%61%25FF%fF%00%a%";
+    decode_case(&mixed);
+    digit_positions(true);
+    digit_positions(false);
+}

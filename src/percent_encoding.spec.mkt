@@ -1,0 +1,55 @@
+/// A value set of ASCII bytes to escape. Non-ASCII bytes are always escaped.
+#[derive(Copy)]
+pub struct AsciiSet {
+    low: u64,
+    high: u64,
+}
+
+/// Escape only non-ASCII input bytes.
+pub fn empty() -> AsciiSet;
+
+/// Also escape C0 controls and DEL.
+pub fn controls() -> AsciiSet;
+
+/// Leave only ASCII letters and decimal digits unescaped.
+pub fn non_alphanumeric() -> AsciiSet;
+
+/// Return a set with the specified ASCII byte included.
+pub fn add(set: AsciiSet, byte: u8) -> AsciiSet
+    requires byte < 128;
+
+/// Return a set with the specified ASCII byte excluded.
+pub fn remove(set: AsciiSet, byte: u8) -> AsciiSet
+    requires byte < 128;
+
+/// Include bytes in either set.
+pub fn union(left: AsciiSet, right: AsciiSet) -> AsciiSet;
+
+/// Invert membership across all 128 ASCII bytes.
+pub fn complement(set: AsciiSet) -> AsciiSet;
+
+/// Compute the exact encoded size, or None on usize overflow.
+pub fn encoded_len(input: &[u8], set: AsciiSet) -> Option<usize>
+    ensures match result {
+        Some(n) => input.len() <= n <= 3 * input.len(),
+        None => 3 * input.len() > usize::MAX,
+    };
+
+/// Encode selected bytes as uppercase %HH. Return the number written.
+pub fn encode(input: &[u8], set: AsciiSet, output: &mut [u8]) -> Option<usize>
+    ensures match result {
+        Some(n) => n <= output.len() && forall |i in n..output.len()| output[i] == old(output)[i],
+        None => output == old(output),
+    };
+
+/// Exact decoded size. Only complete %HH triplets consume three bytes.
+pub fn decoded_len(input: &[u8]) -> usize
+    ensures result <= input.len() && input.len() <= 3 * result;
+
+/// Decode complete escapes once. Preserve plus signs, malformed escapes and
+/// arbitrary byte values. Return the number written or None for insufficient space.
+pub fn decode(input: &[u8], output: &mut [u8]) -> Option<usize>
+    ensures match result {
+        Some(n) => n <= output.len() && forall |i in n..output.len()| output[i] == old(output)[i],
+        None => output == old(output),
+    };

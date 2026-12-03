@@ -1,0 +1,193 @@
+pub fn empty() -> AsciiSet {
+    AsciiSet { low: 0, high: 0 }
+}
+
+pub fn controls() -> AsciiSet {
+    AsciiSet { low: 0xffffffff, high: 0x8000000000000000 }
+}
+
+pub fn add(set: AsciiSet, byte: u8) -> AsciiSet {
+    let bit = 1u64 << ((byte % 64) as u32);
+    if byte < 64 {
+        AsciiSet { low: set.low | bit, high: set.high }
+    } else {
+        AsciiSet { low: set.low, high: set.high | bit }
+    }
+}
+
+pub fn remove(set: AsciiSet, byte: u8) -> AsciiSet {
+    complement(add(complement(set), byte))
+}
+
+pub fn union(left: AsciiSet, right: AsciiSet) -> AsciiSet {
+    AsciiSet { low: left.low | right.low, high: left.high | right.high }
+}
+
+pub fn complement(set: AsciiSet) -> AsciiSet {
+    AsciiSet { low: !set.low, high: !set.high }
+}
+
+pub fn non_alphanumeric() -> AsciiSet {
+    // Bits 48..57 in the low word hold digits. The two 26-bit runs in the
+    // high word hold uppercase and lowercase ASCII letters.
+    let digits = 0x3ffu64 << 48;
+    let letters = (0x3ffffffu64 << 1) | (0x3ffffffu64 << 33);
+    complement(AsciiSet { low: digits, high: letters })
+}
+
+fn escaped(set: AsciiSet, byte: u8) -> bool {
+    if byte >= 128 {
+        return true;
+    }
+    let word = if byte < 64 { set.low } else { set.high };
+    (word & (1u64 << ((byte % 64) as u32))) != 0
+}
+
+pub fn encoded_len(input: &[u8], set: AsciiSet) -> Option<usize> {
+    let mut size = input.len();
+    let mut i: usize = 0;
+    while i < input.len()
+        invariant i <= input.len()
+        decreases input.len() - i
+    {
+        if escaped(set, input[i]) {
+            if size > usize::MAX - 2 {
+                return None;
+            }
+            size += 2;
+        }
+        i += 1;
+    }
+    Some(size)
+}
+
+pub fn encode(input: &[u8], set: AsciiSet, output: &mut [u8]) -> Option<usize> {
+    let size = match encoded_len(&input, set) {
+        Some(n) => n,
+        None => {
+            return None;
+        }
+    };
+    if output.len() < size {
+        return None;
+    }
+    let digits = b"0123456789ABCDEF";
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    while i < input.len()
+        invariant i <= input.len() && j <= size
+        decreases input.len() - i
+    {
+        let byte = input[i];
+        if escaped(set, byte) {
+            output[j] = 37;
+            output[j + 1] = digits[(byte >> 4) as usize];
+            output[j + 2] = digits[(byte & 15) as usize];
+            j += 3;
+        } else {
+            output[j] = byte;
+            j += 1;
+        }
+        i += 1;
+    }
+    Some(j)
+}
+
+fn escape_at(input: &[u8], i: usize) -> Option<u8>
+    requires i < input.len()
+{
+    if input[i] != 37 || input.len() - i < 3 {
+        return None;
+    }
+    let pair = [input[i + 1], input[i + 2]];
+    let mut decoded = [0u8; 1];
+    let error = hex::decode(&pair, &mut decoded);
+    if error == None { Some(decoded[0]) } else { None }
+}
+
+pub fn decoded_len(input: &[u8]) -> usize {
+    let mut i: usize = 0;
+    let mut size: usize = 0;
+    while i < input.len()
+        invariant size <= i <= input.len()
+        decreases input.len() - i
+    {
+        let escape = escape_at(&input, i);
+        i += if escape == None { 1 } else { 3 };
+        size += 1;
+    }
+    size
+}
+
+pub fn decode(input: &[u8], output: &mut [u8]) -> Option<usize> {
+    // Most callers can supply the input length. Only smaller buffers need a
+    // sizing pass before writing to preserve the destination on refusal.
+    if output.len() < input.len() && output.len() < decoded_len(&input) {
+        return None;
+    }
+    let mut i: usize = 0;
+    let mut j: usize = 0;
+    while i < input.len()
+        invariant j <= i <= input.len()
+        decreases input.len() - i
+    {
+        match escape_at(&input, i) {
+            Some(byte) => {
+                output[j] = byte;
+                i += 3;
+            }
+            None => {
+                output[j] = input[i];
+                i += 1;
+            }
+        }
+        j += 1;
+    }
+    Some(j)
+}
+
+#[test]
+fn ascii_sets_and_utf8_bytes() {
+    let initial = controls();
+    let set = union(add(initial, 32), add(empty(), 37));
+    let smaller = remove(set, 32);
+    let input = b"A %/誠";
+    let mut text = [0u8; 17];
+    let written = encode(&input, set, &mut text);
+    assert written == Some(17usize) && text == b"A%20%25/%E8%AA%A0";
+    let space = escaped(smaller, 32);
+    let percent = escaped(smaller, 37);
+    let inverse = escaped(complement(smaller), 37);
+    let high = escaped(empty(), 255);
+    assert !space && percent && !inverse && high;
+    let mut back = [0u8; 7];
+    let n = decode(&text, &mut back);
+    assert n == Some(7usize) && back == input;
+}
+
+#[test]
+fn malformed_percent_and_binary_output() {
+    let input = b"%Q1+%%41%4%61%25FF%fF%00%a";
+    let expected = [37u8, 81, 49, 43, 37, 65, 37, 52, 97, 37, 70, 70, 255, 0, 37, 97];
+    let mut out = [0u8; 16];
+    let n = decode(&input, &mut out);
+    assert n == Some(16usize) && out == expected;
+}
+
+#[test]
+fn size_and_refusal_preserve_buffers() {
+    let input = b"~Z";
+    let escaped_text = b"%7EZ";
+    let strict = non_alphanumeric();
+    let encoded = encoded_len(&input, strict);
+    let decoded = decoded_len(&escaped_text);
+    assert encoded == Some(4usize) && decoded == 2;
+    let mut small = [73u8; 1];
+    let encode_short = encode(&input, strict, &mut small);
+    let decode_short = decode(&escaped_text, &mut small);
+    assert encode_short == None && decode_short == None && small == [73u8; 1];
+    let nothing = b"";
+    let encode_empty = encode(&nothing, strict, &mut small);
+    let decode_empty = decode(&nothing, &mut small);
+    assert encode_empty == Some(0usize) && decode_empty == Some(0usize) && small == [73u8; 1];
+}
